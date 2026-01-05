@@ -1,5 +1,14 @@
+#include "arm_pte_v8.h"
+#include "arm_cr.h"
+
 .section .text.boot
 .global _start
+
+.macro pcrel, reg, sym
+	adrp	\reg, \sym
+	add		\reg, \reg, :lo12:\sym
+.endm
+
 
 _start:
     // Mask interrupts
@@ -8,9 +17,6 @@ _start:
     #ldr x1, =0xdeadbeef
     #str x1,[x0] 
     // Set up stack (defined in linker)
-   
-    ldr x0, =_stack_top
-    mov sp, x0
 
     // Check current EL
     mrs x0, CurrentEL
@@ -55,6 +61,16 @@ from_el1:
     // Setup MMU
     bl mmu_init
 
+    msr		SPSel, #1
+    ldr x0, =_stack_top
+    mov sp, x0
+
+
+    # stp	x29, x30, [sp, #-48]!
+    
+    # ldr x0, =0x84000009   // PSCI_SYSTEM_RESET
+    # hvc #0
+
     bl main
 
 hang2:
@@ -63,31 +79,44 @@ hang2:
 
 
 mmu_init:
-    // MAIR: Attr0 = Normal WB WA
-    mov x0, #0xff
-    msr MAIR_EL1, x0
+    pcrel	x0, pagetable_l1
+	msr		TTBR0_EL1, x0
+	msr		TTBR1_EL1, xzr
 
-    // TCR: 64 KB granule, 48-bit VA, inner shareable
-    mov x0, #( (64-48) << 0 ) | (0b01 << 14) | (0b11 << 12) | (0b01 << 10) | (0b01 << 8)
-    msr TCR_EL1, x0
-    isb
+	/* TCR: single adspace, 3 level page tables each, 4K page size */
+	ldr		x0, =(32<< 0) | /* T0SZ:  3 level page tables, 32 bit VA */ \
+	             ( 1<< 8) | /* IRGN0: write-back with write-allocate */ \
+	             ( 1<<10) | /* ORGN0: write-back with write-allocate */ \
+	             ( 3<<12) | /* SH0:   inner shareable */ \
+	             ( 0<<14) | /* TG0:   4K granule */ \
+	             (32<<16) | /* T1SZ:  3 level page tables, 32 bit VA */ \
+	             ( 1<<23) | /* EPD1:  disable table walk using TTBR1_EL1 */ \
+	             ( 1<<24) | /* IRGN1: write-back with write-allocate */ \
+	             ( 1<<26) | /* ORGN1: write-back with write-allocate */ \
+	             ( 3<<28) | /* SH1:   inner shareable */ \
+	             ( 2<<30) | /* TG1:   4K granule */ \
+	             ( 5<<32) | /* IPS:   48-bit intermediate physical addresses */ \
+	             ( 1<<36)   /* AS:    16-bit ASID size */
+	msr		TCR_EL1, x0
+	ldr		x0, =(MAIR1_DEFAULT << 32 | MAIR0_DEFAULT)
+	msr		MAIR_EL1, x0
 
-    // TTBR0
-    ldr x0, =level1_table
-    msr TTBR0_EL1, x0
-    isb
+	/* invalidate instruction cache and TLB for EL1 */
+	ic		IALLU
+	tlbi	VMALLE1
+	dsb		sy
+	isb
 
-    // Enable MMU + caches
-    mrs x0, SCTLR_EL1
-    orr x0, x0, #(1 << 0)   // MMU
-    orr x0, x0, #(1 << 2)   // D-cache
-    orr x0, x0, #(1 << 12)  // I-cache
-    msr SCTLR_EL1, x0
-    isb
+	ldr		w0, =0x30d50800 |  /* RES1 bits */ \
+	             SCTLR_M    |  /* MMU */ \
+	             SCTLR_A    |  /* strict alignment */ \
+	             SCTLR_C    |  /* data cache */ \
+	             SCTLR_SA   |  /* stack alignment check */ \
+	             SCTLR_I      /* instruction cache */
+	msr		SCTLR_EL1, x0			/* set SCTLR_EL1 */
+	isb
 
-    // THIS WILL NOW EXECUTE
-    ldr x0, =0x84000009
-    hvc #0
+    ret
     
 enable_pmu:
     // Enable PMU counters
@@ -114,6 +143,8 @@ enable_pmu:
 .align 12
 .global level1_table
 
-level1_table:
-    .quad (0x00000000 | DESC_VALID | DESC_BLOCK | DESC_AF | SH_INNER | ATTR_NORMAL)
-    //.quad 0x0000000000000403  // Block entry: AF=1, SH=Inner, AttrIdx=0
+pagetable_l1:
+    .quad 0x00000000 | 0x71d /* code and data (cached normal memory) */
+	.quad 0x40000000 | 0x71d /* code and data (cached normal memory) */
+	.quad 0x80000000 | 0x71d /* code and data (cached normal memory) */
+	.quad 0xc0000000 | 0xc05 /* devices (unshared device) */

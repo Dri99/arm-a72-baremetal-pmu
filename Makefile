@@ -1,5 +1,9 @@
 all: app.bin
 
+clean:
+	rm app.bin
+	rm app.elf
+
 app.bin: start.S main.c
 	aarch64-none-elf-gcc \
   		-mcpu=cortex-a72 -march=armv8-a -ffreestanding -nostdlib \
@@ -16,3 +20,6 @@ install: app.bin
 	cp app.bin /media/ubuntuale/71a040b1-f3bd-4153-b972-fcb214b5af6f/
 	sync
 	umount /media/ubuntuale/71a040b1-f3bd-4153-b972-fcb214b5af6f
+
+net: app.bin
+	cp app.bin /tftpboot

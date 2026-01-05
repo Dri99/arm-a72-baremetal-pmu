@@ -82,8 +82,10 @@ static void uart_puts(const char *s)
 {
     while (*s) {
         if (*s == '\n')
-            bsp_putc('\r');
-        bsp_putc(*s++);
+            while (bsp_putc('\r') != EOK){}
+
+        while (bsp_putc(*s) != EOK){}
+		s++;
     }
 }
 
@@ -129,7 +131,7 @@ int main(void)
 {
     serial_init(BAUDRATE);
     uart_puts("Bare-metal RK3399\n");
-
+	
     uint64_t c = read_pmccntr();
 
     uart_puts("PMCCNTR=");
@@ -140,13 +142,13 @@ int main(void)
     }
     uart_putc('\n');
 
-    asm volatile(
-        "ldr x0, =0x84000009   // PSCI_SYSTEM_RESET\n"
-        "hvc #0"
-        :
-        :
-        :"x0");
         
+    // asm volatile(
+    //     "ldr x0, =0x84000009   // PSCI_SYSTEM_RESET\n"
+    //     "hvc #0"
+    //     :
+    //     :
+    //     :"x0");
     while (1)
         asm volatile("wfe");
 }
