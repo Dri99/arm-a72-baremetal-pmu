@@ -89,6 +89,50 @@ static void uart_puts(const char *s)
     }
 }
 
+static inline uint64_t divide_by_10(uint64_t n, unsigned int *rem)
+{
+	/* divide by 10 algorithm from Hacker's delight */
+	uint64_t q, r;
+	uint32_t t;
+
+	q = (n >> 1) + (n >> 2);
+	q += q >> 4;
+	q += q >> 8;
+	q += q >> 16;
+	q += q >> 32;
+	q >>= 3;
+	r = n - (q << 3) - (q << 1);	/* n - (q * 10) */
+	t = (r + 6) >> 4;
+	q += t;							/* q + (r > 9) */
+
+	*rem = (uint32_t)r - (t << 3) - (t << 1);
+	return q;
+}
+
+void putd(uint64_t num, int width)
+{
+	unsigned int rem;
+	char tmp[21];		/* 2^64-1 = "18446744073709551615\0", 21 chars */
+	int pos;
+
+	pos = sizeof(tmp) - 1;
+	if (width > pos)
+		width = pos;
+
+	tmp[pos] = '\0';
+	do {
+		num = divide_by_10(num, &rem);
+		pos--;
+		tmp[pos] = '0' + rem;
+	} while (num > 0);
+
+	while ((int)sizeof(tmp) - 1 - pos < width) {
+		pos--;
+		tmp[pos] = ' ';
+	}
+
+	uart_puts(&tmp[pos]);
+}
 
 static inline uint64_t read_pmccntr(void)
 {
@@ -127,22 +171,157 @@ void serial_init(unsigned int baudrate)
 	(void)baudrate;
 }
 
+// crude hex print
+void print_hex(uint64_t number)
+{
+	for (int i = 60; i >= 0; i -= 4) {
+        int d = (number >> i) & 0xf;
+        uart_putc(d < 10 ? '0' + d : 'a' + d - 10);
+    }
+}
+
+void set_counter(uint8_t counter_idx, uint16_t evt_idx)
+{
+	uint64_t internal_counter_idx = counter_idx;
+	uint64_t internal_evt_idx = evt_idx;
+	__asm__ volatile (
+				"msr PMSELR_EL0, %0\n"
+				"isb\n"
+				"msr PMXEVTYPER_EL0, %1"
+				: 
+				:"r"(internal_counter_idx), "r"(internal_evt_idx)
+				);
+}
+
+uint64_t read_PMXEVTYPER(uint8_t counter_idx)
+{
+	uint64_t ret;
+	__asm__ volatile (
+			"msr PMSELR_EL0, %1\n"
+			"isb\n"
+			"mrs %0, PMXEVTYPER_EL0"
+			:"=r" (ret)
+			:"r"(counter_idx)
+			);
+	return ret;
+}
+
+uint64_t read_selector(uint8_t counter_idx)
+{
+	uint64_t ret;
+	__asm__ volatile (
+			"msr PMSELR_EL0, %1\n"
+			"isb\n"
+			"mrs %0, PMSELR_EL0"
+			:"=r" (ret)
+			:"r"(counter_idx)
+			);
+	return ret;
+}
+
+//PMCNTENSET_EL0
+uint64_t read_PMCNTENSET(void)
+{
+	uint64_t ret;
+	__asm__ volatile (
+			"mrs %0, PMCNTENSET_EL0"
+			:"=r" (ret)
+			);
+	return ret;
+}
+
+void enable_counter_PMCNTENSET(uint8_t counter_idx)
+{
+	uint64_t scrath_reg_0, scrath_reg_1;
+	__asm__ volatile (
+			"mov %1, #1\n"
+			"lsl %1, %1, %2\n"
+			"mrs %0, PMCNTENSET_EL0\n"
+			"orr %0, %0, %1\n"
+			"msr PMCNTENSET_EL0, %0"
+			:"=r" (scrath_reg_0),"=r" (scrath_reg_1)
+			:"r"(counter_idx)
+			);
+	return;
+}
+
+uint64_t read_counter(uint8_t counter_idx)
+{
+	uint64_t ret;
+	__asm__ volatile (
+			"msr PMSELR_EL0, %1\n"
+			"isb\n"
+			"mrs %0, PMXEVCNTR_EL0"
+			:"=r" (ret)
+			:"r"(counter_idx)
+			);
+	return ret;
+}
+
+void write_counter(uint8_t counter_idx, uint64_t new_val)
+{
+	__asm__ volatile (
+			"msr PMSELR_EL0, %0\n"
+			"isb\n"
+			"msr PMXEVCNTR_EL0, %1"
+			:
+			:"r"(counter_idx), "r"(new_val)
+			);
+	return;
+}
 int main(void)
 {
     serial_init(BAUDRATE);
     uart_puts("Bare-metal RK3399\n");
 	
     uint64_t c = read_pmccntr();
-
     uart_puts("PMCCNTR=");
-    // crude hex print
-    for (int i = 60; i >= 0; i -= 4) {
-        int d = (c >> i) & 0xf;
-        uart_putc(d < 10 ? '0' + d : 'a' + d - 10);
-    }
-    uart_putc('\n');
+	print_hex(c);
+    
+    uart_puts("\n");
 
-        
+	uart_puts("Checking we can modify PMSELR_EL0, set and read... ");
+	uint64_t selected_pmc = read_selector(1);
+	print_hex(selected_pmc);
+    uart_puts("\n");
+
+
+	uart_puts("Checking we can modify PMXEVCNTR_EL0, set and read... ");
+	set_counter(1, 0x8); //Set counter 1 to count instructions
+	uint64_t selected_evt = read_PMXEVTYPER(1);
+	print_hex(selected_evt);
+    uart_puts("\n");
+
+	uart_puts("Checking we can enable with PMCNTENSET, set and read... ");
+	uint64_t enabled_counters = read_PMCNTENSET();
+	print_hex(enabled_counters);
+    uart_puts("\n");
+
+	uart_puts("Setting...");
+	enable_counter_PMCNTENSET(1);
+
+	uart_puts("Checking again PMCNTENSET... ");
+	enabled_counters = read_PMCNTENSET();
+	print_hex(enabled_counters);
+    uart_puts("\n");
+
+
+	c = read_counter(1);
+	uint64_t sum=0;
+    for(int i=0; i<1000; i++)
+	{
+		sum+=sum;
+	}
+	(void)sum;
+	uint64_t end = read_counter(1);
+
+	uart_puts("Instruction retired before=");
+	putd(c,0);
+	uart_puts("\n");
+
+	uart_puts("Instruction retired after=");
+	putd(end,21);
+	uart_puts("\n");
     // asm volatile(
     //     "ldr x0, =0x84000009   // PSCI_SYSTEM_RESET\n"
     //     "hvc #0"
