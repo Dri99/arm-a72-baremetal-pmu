@@ -269,6 +269,18 @@ void write_counter(uint8_t counter_idx, uint64_t new_val)
 			);
 	return;
 }
+
+/*
+ * check_member() - Check the offset of a structure member
+ *
+ * @structure:	Name of structure (e.g. global_data)
+ * @member:	Name of member (e.g. baudrate)
+ * @offset:	Expected offset in bytes
+ */
+#define check_member(structure, member, offset) _Static_assert( \
+	offsetof(struct structure, member) == (offset), \
+	"`struct " #structure "` offset for `" #member "` is not " #offset)
+
 int main(void)
 {
     serial_init(BAUDRATE);
@@ -322,7 +334,12 @@ int main(void)
 	uart_puts("Instruction retired after=");
 	putd(end,21);
 	uart_puts("\n");
-    // asm volatile(
+	//TODO: Try using write32/write16 like done for uart writes
+	uart_puts("Trying to reset...\n");
+	volatile uint16_t* cru_glb_srst_snd_value_addr = (uint16_t*)(0xff770000 + 0x0504);
+	*cru_glb_srst_snd_value_addr = 0xeca8;
+	uart_puts("Done, waiting...\n");
+	// asm volatile(
     //     "ldr x0, =0x84000009   // PSCI_SYSTEM_RESET\n"
     //     "hvc #0"
     //     :
