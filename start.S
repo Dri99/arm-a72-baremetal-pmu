@@ -60,11 +60,11 @@ from_el1:
 
     // Setup MMU
     bl mmu_init
+    bl test
 
     msr		SPSel, #1
     ldr x0, =_stack_top
     mov sp, x0
-
 
     # stp	x29, x30, [sp, #-48]!
     
@@ -134,6 +134,38 @@ enable_pmu:
     isb
     ret
 
+test:
+    pcrel x0, testString
+    mov x1, xzr
+    mov x2, xzr
+    mov x3, xzr
+
+while_1:
+    ldrb w1, [x0]             //Load byte from string
+    add x0,x0,#1
+
+    cmp w1,#0
+    b.eq  2f
+
+    mov x2, #0xFF1A0000             //Is uart occupied
+    mov x4, 0x5                //LSR's Address
+
+1:                              //While transmit queue not empty
+    ldr w3, [x2, x4 ,LSL#2]
+    and x3, x3, #0x20           //UART_LSR_THRE
+    cmp x3, #0
+    b.eq 1b
+
+    movk x2, 0x0                //RBR's address
+    str w1, [x2]
+    b while_1
+
+2:  
+    ret
+    
+    
+
+
 .equ DESC_VALID, (1 << 0)
 .equ DESC_BLOCK, (1 << 1)
 .equ DESC_AF,    (1 << 10)
@@ -148,3 +180,7 @@ pagetable_l1:
 	.quad 0x40000000 | 0x71d /* code and data (cached normal memory) */
 	.quad 0x80000000 | 0x71d /* code and data (cached normal memory) */
 	.quad 0xc0000000 | 0xc05 /* devices (unshared device) */
+
+
+.section .rodata
+testString:    .asciz   "Test"
